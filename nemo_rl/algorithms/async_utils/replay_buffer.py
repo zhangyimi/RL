@@ -26,6 +26,7 @@ from collections import Counter, deque
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from itertools import cycle
 from numbers import Integral, Real
 from typing import (
     Any,
@@ -56,6 +57,7 @@ from nemo_rl.data_plane.schema import (
     ROLLOUT_METRICS,
     ROUTE_PLAN_TAG,
     ROUTED_EXPERTS_FIELD,
+    SAMPLER_TOPK_FIELDS,
     has_logical_owners,
 )
 from nemo_rl.experience.interfaces import (
@@ -1252,6 +1254,56 @@ class ReplayBuffer(ReplayBufferImpl):
     pass
 
 
+def _sampler_spans(record: PromptGroupRecord) -> list[tuple[str, int, int, int]]:
+    """Locate generated turns before record_to_train_batch fills prompt logprobs."""
+    spans = []
+    for row, completion in enumerate(record.completions):
+        offset = 0
+        for msg in completion.message_log:
+            length = len(msg["token_ids"])
+            if msg["role"] == "assistant" and "generation_logprobs" in msg:
+                spans.append((msg["sampler_staging_key"], row, offset, length))
+            offset += length
+    return spans
+
+
+class NativeSamplerWriter:
+    """Publish only the two staged columns. Candidate tensors stay off the controller."""
+
+    def __init__(self, dp_config, staging_partition: str) -> None:
+        from nemo_rl.data_plane import build_data_plane_client
+        from nemo_rl.data_plane.tq_token_sink import TQStagingStore
+
+        self.client = build_data_plane_client(
+            dp_config, bootstrap=False, segment_size=0
+        )
+        self.store = TQStagingStore(self.client, staging_partition=staging_partition)
+
+    def write(self, meta: KVBatchMeta, spans: list[tuple[str, int, int, int]]) -> None:
+        from nemo_rl.data_plane.codec import stack_or_nest
+
+        keys = [key for key, *_ in spans]
+        staged = self.store.get(keys, select_fields=list(SAMPLER_TOPK_FIELDS))
+        assert meta.sequence_lengths is not None
+        columns = {}
+        for field in SAMPLER_TOPK_FIELDS:
+            turns = staged[field].unbind()
+            width = turns[0].size(1)
+            rows = [turns[0].new_zeros((n, width)) for n in meta.sequence_lengths]
+            for (_, row, start, length), turn in zip(spans, turns, strict=True):
+                if turn.shape != (length, width):
+                    raise ValueError(
+                        f"{field} must have shape {(length, width)}, got {turn.shape}"
+                    )
+                rows[row][start : start + length] = turn
+            columns[field] = stack_or_nest(rows)
+        self.client.put_samples(
+            sample_ids=meta.sample_ids,
+            partition_id=meta.partition_id,
+            fields=TensorDict(columns, batch_size=[len(meta.sample_ids)]),
+        )
+
+
 class TQReplayBuffer:
     """Meta cache + TQ writer with reserve-then-commit slot semantics.
 
@@ -1269,6 +1321,7 @@ class TQReplayBuffer:
         per_token_multimodal_fields: tuple[str, ...] = (),
         policy_failure_kinds: Collection[str] | None = None,
         staging_partition_id: Optional[str] = None,
+        sampler_writers: Collection[Any] = (),
         require_routed_experts: bool = False,
     ):
         self._dp_client = dp_client
@@ -1282,6 +1335,7 @@ class TQReplayBuffer:
         # rows `remove` must clear alongside the canonical rows. None on the
         # legacy path.
         self._staging_partition_id = staging_partition_id
+        self._sampler_writers = cycle(sampler_writers) if sampler_writers else None
         self._require_routed_experts = require_routed_experts
         self.meta_list: list[Optional[KVBatchMeta]] = []
         self.start_weight_list: list[int] = []
@@ -1541,6 +1595,7 @@ class TQReplayBuffer:
                 "TQReplayBuffer must be bound to the controller data-plane "
                 "checkpoint barrier before committing samples"
             )
+        spans = _sampler_spans(record) if self._sampler_writers else []
         train_batch = record_to_train_batch(
             record,
             pad_value_dict=self._pad_value_dict,
@@ -1605,6 +1660,18 @@ class TQReplayBuffer:
                 )
 
                 try:
+                    if self._sampler_writers:
+                        # Finish both puts before enrichers or the sampler can see the group.
+                        writer = next(self._sampler_writers)
+                        # A remote put can outlive cancellation and recreate rolled-back rows.
+                        write = asyncio.ensure_future(writer.write.remote(meta, spans))
+                        try:
+                            await asyncio.shield(write)
+                        except asyncio.CancelledError:
+                            await asyncio.gather(write, return_exceptions=True)
+                            raise
+                        assert meta.fields is not None
+                        meta.fields.extend(SAMPLER_TOPK_FIELDS)
                     for enricher in self._post_write_enrichers:
                         meta = await enricher(meta, record.extra_env_info)
                 except Exception as error:

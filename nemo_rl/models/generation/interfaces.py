@@ -400,6 +400,7 @@ class GenerationDatumSpec(TypedDict):
     input_lengths: torch.Tensor
     stop_strings: NotRequired[list[str]]
     max_new_tokens_for_sample: NotRequired[list[int | None]]
+    sampler_staging_key: NotRequired[list[str]]
     __extra__: Any
 
 

@@ -20,6 +20,7 @@ import asyncio
 import io
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -267,6 +268,7 @@ def _make_record(
 def _make_buffer(
     dp: FakeDataPlaneClient,
     *,
+    sampler_writers: tuple = (),
     require_routed_experts: bool = False,
     checkpoint_barrier: DataPlaneCheckpointBarrier | None = None,
     policy_failure_kinds: frozenset[str] | None = None,
@@ -276,6 +278,7 @@ def _make_buffer(
         partition_id="rollout_data",
         pad_value_dict={"token_ids": 0},
         include_message_violation_fields=False,
+        sampler_writers=sampler_writers,
         require_routed_experts=require_routed_experts,
         policy_failure_kinds=policy_failure_kinds,
     )
@@ -671,6 +674,28 @@ class TestTQReplayBufferReserveCommit:
         assert dp.depth() == 0
         assert buf.ready_list == [False]
         assert buf.meta_list == [None]
+
+    def test_cancelled_commit_waits_for_sampler_write_before_rollback(self):
+        dp = FakeDataPlaneClient()
+        rows_at_write = []
+
+        async def run():
+            async def write(meta, spans):
+                commit.cancel()
+                await asyncio.sleep(0)
+                rows_at_write.append(dp.depth())
+
+            writer = SimpleNamespace(write=SimpleNamespace(remote=write))
+            buf = _make_buffer(dp, sampler_writers=(writer,))
+            group_id = buf.reserve(weight_version=3)
+            commit = asyncio.create_task(buf.commit(group_id, _make_record(), 3, 3))
+            with pytest.raises(asyncio.CancelledError):
+                await commit
+            assert buf.ready_list == [False]
+
+        _run(run())
+        assert rows_at_write == [_N_GENS]
+        assert dp.depth() == 0
 
     def test_commit_retains_group_rollout_metrics(self):
         dp = FakeDataPlaneClient()
