@@ -4,6 +4,3 @@ defaults: examples/configs/recipes/llm/grpo-qwen3-30ba3b-base-8n4g-megatron-te-n
 loss_fn:
   triage:
     enabled: true
-    gate_mean_gap_threshold: -0.15
-    gate_severe_gap_threshold: -0.45
-    gate_tail_gap_threshold: -1.5
