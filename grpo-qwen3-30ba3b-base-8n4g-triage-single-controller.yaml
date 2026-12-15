@@ -1,0 +1,85 @@
+# Save at the NeMo-RL checkout root. Based on the 1,200-step asynchronous Gate-B run.
+# Requires the NeMo Gym math_dapo server (jQizhang/Gym@1aa8c5cd) and Gym-format
+# DAPO-Math-17K and AIME-2024 JSONL files in data/gym-dapo/ on shared storage.
+# Launch with uv run examples/run_grpo_single_controller.py --config grpo-qwen3-30ba3b-base-8n4g-triage-single-controller.yaml
+defaults: examples/configs/recipes/llm/grpo-qwen3-30ba3b-base-8n4g-megatron-te-nvfp4-pertoken-single-controller.yaml
+
+grpo:
+  max_num_steps: 1200
+  masked_reward_policy: include
+
+loss_fn:
+  normalization: global_token_mean
+  force_on_policy_ratio: false
+  use_importance_sampling_correction: true
+  truncated_importance_sampling_type: tis
+  truncated_importance_sampling_ratio: 2.0
+  triage:
+    enabled: true
+    gate_mean_gap_threshold: -0.15
+    gate_severe_gap_threshold: -0.45
+    gate_tail_gap_threshold: -1.5
+    gate_tail_count: 2
+    repair_coef: 0.015
+
+async_rl:
+  sampler:
+    name: in_order
+    max_lookahead_versions: 4
+  max_buffered_rollouts: 160
+  min_groups_for_streaming_train: ${grpo.num_prompts_per_step}
+
+policy:
+  router_replay:
+    enabled: true
+  megatron_cfg:
+    first_last_layers_bf16: false
+    scheduler:
+      use_checkpoint_opt_param_scheduler: true
+  generation:
+    top_k: 128
+    top_p: 0.97
+    top_logprobs: 128
+    sampler_replay:
+      enabled: true
+    vllm_cfg:
+      expose_http_server: true
+      flat_logprobs: true
+      logprobs_mode: processed_logprobs
+
+token_capture:
+  enabled: true
+
+env:
+  should_use_nemo_gym: true
+  nemo_gym:
+    config_paths:
+      - responses_api_models/vllm_model/configs/vllm_model_for_training.yaml
+      - resources_servers/math_dapo/configs/math_dapo.yaml
+    policy_model:
+      responses_api_models:
+        vllm_model:
+          uses_reasoning_parser: false
+
+data:
+  default:
+    dataset_name: NemoGymDataset
+    env_name: nemo_gym
+    processor: nemo_gym_data_processor
+    prompt_file: null
+  train:
+    dataset_name: NemoGymDataset
+    data_path: data/gym-dapo/dapo17k_train_dapo.jsonl
+    split_validation_size: 0
+  validation:
+    dataset_name: NemoGymDataset
+    data_path: data/gym-dapo/aime24_validation_dapo.jsonl
+
+checkpointing:
+  checkpoint_dir: results/qwen3-30b-triage-gate-b
+  save_period: 20
+  keep_top_k: 2
+logger:
+  log_dir: logs/qwen3-30b-triage-gate-b
+  wandb:
+    name: qwen3-30b-triage-gate-b
