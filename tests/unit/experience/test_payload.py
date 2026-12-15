@@ -24,6 +24,9 @@ from nemo_rl.data_plane.codec import materialize
 from nemo_rl.data_plane.schema import (
     INVALID_TOOL_CALL_MASK,
     MALFORMED_THINKING_MASK,
+    SAMPLER_TOPK_FIELDS,
+    SAMPLER_TOPK_LOGPROBS_FIELD,
+    SAMPLER_TOPK_TOKEN_IDS_FIELD,
 )
 from nemo_rl.experience.interfaces import Completion, PromptGroupRecord
 from nemo_rl.experience.payload import pack_payload, record_to_train_batch
@@ -638,3 +641,41 @@ def test_pack_payload_stamps_violation_counts_on_tags() -> None:
             "num_routed_experts_backfilled": 1,
         },
     ]
+
+
+def test_record_to_train_batch_aligns_and_packs_sampler_topk_multiturn() -> None:
+    """Prompt, env, failed-sibling, and right-padding rows get zero top-k entries."""
+    multi_turn = _completion(route_start=0, reward=1.0, with_routes=False)
+    first = multi_turn.message_log[1]
+    first[SAMPLER_TOPK_TOKEN_IDS_FIELD] = torch.tensor(
+        [[20, 22], [21, 23]], dtype=torch.int32
+    )
+    first[SAMPLER_TOPK_LOGPROBS_FIELD] = torch.tensor([[-0.1, -3.0], [-0.2, -2.0]])
+    multi_turn.message_log.append(
+        {
+            "role": "assistant",
+            "content": "second",
+            "token_ids": torch.tensor([42]),
+            "generation_logprobs": torch.tensor([-0.3]),
+            SAMPLER_TOPK_TOKEN_IDS_FIELD: torch.tensor([[42, 43]], dtype=torch.int32),
+            SAMPLER_TOPK_LOGPROBS_FIELD: torch.tensor([[-0.3, -2.0]]),
+        }
+    )
+    # Snapshot both generated turns before batch assembly mutates the messages.
+    expected = {
+        field: torch.cat([first[field], multi_turn.message_log[-1][field]])
+        for field in SAMPLER_TOPK_FIELDS
+    }
+
+    batch = record_to_train_batch(
+        _record([_failed_completion(), multi_turn]),
+        pad_value_dict={"token_ids": 0, "input_ids": 0},
+        include_message_violation_fields=False,
+    )
+    assert batch["token_mask"][1].tolist() == [0, 0, 1, 1, 0, 1]
+    _, fields, _ = pack_payload(batch, weight_version=1, group_id="g", prompt_idx=0)
+    for field, generated in expected.items():
+        failed, full = fields[field].unbind()
+        assert failed.shape == (2, 2) and not batch[field][0].any()
+        assert full.shape == (6, 2) and not full[[0, 1, 4]].any()
+        torch.testing.assert_close(full[[2, 3, 5]], generated)

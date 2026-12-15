@@ -20,6 +20,7 @@ from unittest.mock import patch
 
 import torch
 
+from nemo_rl.data_plane.schema import SAMPLER_TOPK_FIELDS
 from nemo_rl.distributed.batched_data_dict import BatchedDataDict
 from nemo_rl.environments.interfaces import EnvironmentReturn
 from nemo_rl.experience.rollout_manager import AsyncRolloutImpl
@@ -220,3 +221,21 @@ def test_second_turn_overwrites_prefix_fallback_routes() -> None:
         torch.cat((_routes(1, start=107), _fallback_routes(1))),
     )
     assert torch.equal(final_env["routed_experts"], _fallback_routes(2))
+
+
+def test_generate_response_keeps_generated_sampler_rows() -> None:
+    output = _generation_output()
+    output["sampler_topk_token_ids"] = torch.tensor(
+        [[[20, 22], [21, 23]]], dtype=torch.int32
+    )
+    output["sampler_topk_logprobs"] = torch.tensor([[[-0.1, -3.0], [-0.2, -2.0]]])
+    messages = [
+        {"role": "user", "content": "prompt", "token_ids": torch.tensor([10, 11, 12])}
+    ]
+    assistant, _, _ = asyncio.run(
+        _rollout_impl(output)._generate_response(messages, stop_strings=None)
+    )
+
+    for field in SAMPLER_TOPK_FIELDS:
+        assert field not in messages[0]
+        torch.testing.assert_close(assistant[field], output[field][0])

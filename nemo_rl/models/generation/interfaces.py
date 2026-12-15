@@ -243,7 +243,7 @@ class SamplerReplayConfig(BaseModel, extra="allow"):
 
     # Renormalize the trainer's top-k/top-p log-probs over the support the sampler
     # actually drew from (its captured top-K head) instead of recomputing the
-    # filters. Requires top_logprobs >= top_k and token capture. False: the
+    # filters. Requires top_logprobs >= top_k. When disabled, the
     # trainer recomputes top_k/top_p on its own logits.
     enabled: bool = False
 
@@ -452,6 +452,9 @@ class GenerationOutputSpec(TypedDict):
     )  # Length of full valid sequence (input + generated response)
     logprobs: torch.Tensor
     routed_experts: NotRequired[torch.Tensor]
+    # Generated-token sampler top-k ([B, gen_len, K]), aligned to generated ids.
+    sampler_topk_token_ids: NotRequired[torch.Tensor]
+    sampler_topk_logprobs: NotRequired[torch.Tensor]
     r3_routed_experts_missing_routes: NotRequired[torch.Tensor]
     r3_routed_experts_expected_routes: NotRequired[torch.Tensor]
     r3_routed_experts_actual_routes: NotRequired[torch.Tensor]

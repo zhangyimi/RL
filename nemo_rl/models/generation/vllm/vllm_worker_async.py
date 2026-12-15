@@ -25,6 +25,7 @@ import uuid
 import warnings
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
+from functools import partial
 from typing import Any, AsyncGenerator, Optional, cast
 
 import ray
@@ -1936,11 +1937,12 @@ class VllmAsyncGenerationWorkerImpl(
             The final output supplies finish and usage metadata to Dynamo
             (``dynamo/vllm_adapter.py``).
         """
+        top_logprobs = 0 if greedy else self.cfg.get("top_logprobs") or 0
         max_new_tokens = self._rollout_max_new_tokens(
             len(prompt_token_ids), max_new_tokens_for_sample
         )
         if max_new_tokens == 0:
-            return RolloutResult.nothing_generated(), None
+            return RolloutResult.nothing_generated(top_logprobs=top_logprobs), None
         sampling_params = self._build_sampling_params(
             greedy=greedy,
             stop_strings=self._merge_stop_strings(
@@ -1948,6 +1950,22 @@ class VllmAsyncGenerationWorkerImpl(
             ),
             max_new_tokens=max_new_tokens,
         )
+        if top_logprobs:
+            sampling_params.logprobs = top_logprobs
+            vllm_cfg = self.cfg["vllm_cfg"]
+            sampling_params.flat_logprobs = bool(vllm_cfg.get("flat_logprobs"))
+            if vllm_cfg.get("packed_capture_logprobs"):
+                # vLLM is optional outside generation workers.
+                from vllm.sampling_params import RequestOutputKind
+
+                sampling_params.output_kind = RequestOutputKind.FINAL_ONLY
+                # Native requests can also run on a worker exposing an HTTP server.
+                if self._packed_capture_hook is None:
+                    self._packed_capture_hook = PackedCaptureLogprobs(
+                        self.llm.output_processor,
+                        lambda: True,
+                        history_factory=PackedSelectedLogprobs,
+                    )
         final_output = None
         async for output in self.llm.generate(
             prompt=prompt, sampling_params=sampling_params, request_id=request_id
@@ -1960,13 +1978,17 @@ class VllmAsyncGenerationWorkerImpl(
             final_output.prompt_token_ids,
             expanded_placeholder_token_id=self._expanded_placeholder_token_id,
         )
-        result = rollout_result(
+        finish = partial(
+            rollout_result,
             final_output,
             input_length=len(prompt_token_ids),
             return_routed_experts=self._return_routed_experts_enabled(),
             routed_experts_dtype=self.routed_experts_dtype,
             device=device,
+            top_logprobs=top_logprobs,
         )
+        # Keep O(tokens * K) candidate extraction off the shared engine loop.
+        result = await asyncio.to_thread(finish) if top_logprobs else finish()
         return result, final_output
 
     async def generate_async(

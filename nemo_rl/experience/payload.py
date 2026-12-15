@@ -36,6 +36,8 @@ from nemo_rl.data_plane.schema import (
     PROMPT_IDX_TAG,
     ROLLOUT_CATEGORY_TAG,
     ROUTED_EXPERTS_FIELD,
+    SAMPLER_TOPK_FIELDS,
+    SAMPLER_TOPK_TOKEN_IDS_FIELD,
     TRUNCATED,
 )
 from nemo_rl.distributed.batched_data_dict import BatchedDataDict
@@ -134,6 +136,36 @@ def _reward_component_columns(
     }
 
 
+def _align_sampler_topk(
+    message_logs: list[LLMMessageLogType | VLMMessageLogType],
+) -> None:
+    """Pad non-generated spans before flattening the native rollout."""
+    template = next(
+        (
+            msg
+            for log in message_logs
+            for msg in log
+            if SAMPLER_TOPK_TOKEN_IDS_FIELD in msg
+        ),
+        None,
+    )
+    if template is None:
+        return
+
+    width = cast(torch.Tensor, template[SAMPLER_TOPK_TOKEN_IDS_FIELD]).size(1)
+    for log in message_logs:
+        for msg in log:
+            shape = (len(cast(torch.Tensor, msg["token_ids"])), width)
+            if msg["role"] == "assistant" and "generation_logprobs" in msg:
+                # A missing generated row would shift all following candidates.
+                for field in SAMPLER_TOPK_FIELDS:
+                    if cast(torch.Tensor, msg[field]).shape != shape:
+                        raise ValueError(f"{field} must have shape {shape}")
+            else:
+                for field in SAMPLER_TOPK_FIELDS:
+                    msg[field] = cast(torch.Tensor, template[field]).new_zeros(shape)
+
+
 def record_to_train_batch(
     record: PromptGroupRecord,
     *,
@@ -202,6 +234,7 @@ def record_to_train_batch(
         pad_value_dict=dict(pad_value_dict),  # type: ignore
     )
 
+    _align_sampler_topk(message_logs)
     add_grpo_token_loss_masks_and_generation_logprobs(
         message_logs, per_token_multimodal_fields
     )
@@ -236,8 +269,9 @@ def record_to_train_batch(
         _VIOLATION_COUNTS_KEY: violation_counts,
         **_reward_component_columns(completions),
     }
-    if ROUTED_EXPERTS_FIELD in flat:
-        train_data[ROUTED_EXPERTS_FIELD] = flat[ROUTED_EXPERTS_FIELD]
+    for field in (ROUTED_EXPERTS_FIELD, *SAMPLER_TOPK_FIELDS):
+        if field in flat:
+            train_data[field] = flat[field]
     if include_message_violation_fields:
         train_data[INVALID_TOOL_CALL_MASK] = flat[INVALID_TOOL_CALL_MASK]
         train_data[MALFORMED_THINKING_MASK] = flat[MALFORMED_THINKING_MASK]

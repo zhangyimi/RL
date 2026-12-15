@@ -48,7 +48,7 @@ from nemo_rl.algorithms.async_utils.replay_buffer import (
 from nemo_rl.data.interfaces import DatumSpec, LLMMessageLogType
 from nemo_rl.data.llm_message_utils import batched_message_log_to_flat_message
 from nemo_rl.data.multimodal_utils import VLLM_CONTENT_KEY, VLLM_PROMPT_KEYS
-from nemo_rl.data_plane.schema import MASK_SAMPLE
+from nemo_rl.data_plane.schema import MASK_SAMPLE, SAMPLER_TOPK_FIELDS
 from nemo_rl.distributed.batched_data_dict import BatchedDataDict
 from nemo_rl.environments.interfaces import EnvironmentInterface
 from nemo_rl.environments.nemo_gym import (
@@ -1007,6 +1007,9 @@ class AsyncRolloutImpl:
             assistant_message["routed_experts"] = slice_routed_experts(
                 routed_experts, input_len, total_len
             )
+        for key in SAMPLER_TOPK_FIELDS:
+            if key in output:
+                assistant_message[key] = output[key][0]
 
         # Calculate generation metrics
         gen_metrics: dict[str, Any] = {}

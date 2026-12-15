@@ -461,8 +461,8 @@ def _register_single_controller_partitions(
             else DP_TRAIN_FIELDS,
             enabled=r3_enabled and not token_capture_cfg.defer_routed_experts_to_policy,
         )
-        if master_config.policy["generation"]["top_logprobs"] > 0:
-            partition_fields.extend(SAMPLER_TOPK_FIELDS)
+    if master_config.policy["generation"]["top_logprobs"] > 0:
+        partition_fields.extend(SAMPLER_TOPK_FIELDS)
     # Reducers declare their columns before any producer can publish values.
     partition_fields.extend(
         make_objective_reduction(

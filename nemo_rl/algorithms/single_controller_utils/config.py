@@ -92,6 +92,7 @@ from nemo_rl.experience.rollout_recovery import (
     RecoveryTargetLevel,
 )
 from nemo_rl.experience.rollouts import get_effort_config
+from nemo_rl.models.generation.dynamo.config import dynamo_enabled
 from nemo_rl.models.generation.interfaces import sampler_replay_enabled
 from nemo_rl.models.generation.vllm.config import (
     VllmConfig,
@@ -2457,9 +2458,18 @@ def validate_single_controller_config(master_config: MasterConfig) -> None:
                 "policy.generation.top_logprobs requires the vllm generation backend"
             )
         if not master_config.token_capture.enabled:
-            raise ValueError(
-                "policy.generation.top_logprobs requires token_capture.enabled=true"
-            )
+            if master_config.env.get("should_use_nemo_gym") or dynamo_enabled(
+                generation_cfg
+            ):
+                raise ValueError(
+                    "policy.generation.top_logprobs with NeMo Gym or Dynamo requires "
+                    "token_capture.enabled=true"
+                )
+            if not cast(VllmConfig, generation_cfg)["vllm_cfg"].get("async_engine"):
+                raise ValueError(
+                    "policy.generation.top_logprobs without token_capture requires "
+                    "policy.generation.vllm_cfg.async_engine=true"
+                )
     if score_centering:
         if top_logprobs == 0:
             raise ValueError(
@@ -2475,10 +2485,16 @@ def validate_single_controller_config(master_config: MasterConfig) -> None:
             raise ValueError(
                 "loss_fn.score_centering requires log probabilities, not raw/processed logits"
             )
-        if logprobs_mode != "processed_logprobs" and temperature != 1.0:
+        if logprobs_mode != "processed_logprobs" and (
+            temperature != 1.0
+            or (
+                not master_config.token_capture.enabled
+                and generation_cfg.get("bad_words")
+            )
+        ):
             raise ValueError(
                 "loss_fn.score_centering requires policy.generation.vllm_cfg.logprobs_mode="
-                "processed_logprobs when policy.generation.temperature != 1.0"
+                "processed_logprobs for non-unit temperature or native bad_words"
             )
         if (
             need_top_k_or_top_p_filtering(
