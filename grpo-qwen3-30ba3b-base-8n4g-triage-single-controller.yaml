@@ -1,5 +1,6 @@
-# Save at the NeMo-RL checkout root. Based on the 1,200-step asynchronous Gate-B run.
-# Requires the NeMo Gym math_dapo server (jQizhang/Gym@1aa8c5cd) and Gym-format
+# Save at the NeMo-RL checkout root. Based on the 1,200-step asynchronous run with Sampler Replay.
+# Sampler Replay requires token capture through NeMo Gym. TRIAGE also works with native DAPO.
+# This example requires the NeMo Gym math_dapo server (jQizhang/Gym@1aa8c5cd) and Gym-format
 # DAPO-Math-17K and AIME-2024 JSONL files in data/gym-dapo/ on shared storage.
 # Launch with uv run examples/run_grpo_single_controller.py --config grpo-qwen3-30ba3b-base-8n4g-triage-single-controller.yaml
 defaults: examples/configs/recipes/llm/grpo-qwen3-30ba3b-base-8n4g-megatron-te-nvfp4-pertoken-single-controller.yaml
@@ -76,10 +77,10 @@ data:
     data_path: data/gym-dapo/aime24_validation_dapo.jsonl
 
 checkpointing:
-  checkpoint_dir: results/qwen3-30b-triage-gate-b
+  checkpoint_dir: results/qwen3-30b-triage-replay
   save_period: 20
   keep_top_k: 2
 logger:
-  log_dir: logs/qwen3-30b-triage-gate-b
+  log_dir: logs/qwen3-30b-triage-replay
   wandb:
-    name: qwen3-30b-triage-gate-b
+    name: qwen3-30b-triage-replay
