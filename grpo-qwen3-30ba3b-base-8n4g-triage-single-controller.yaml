@@ -1,6 +1,10 @@
 # Save at the NeMo-RL checkout root.
 defaults: examples/configs/recipes/llm/grpo-qwen3-30ba3b-base-8n4g-megatron-te-nvfp4-pertoken-single-controller.yaml
 
+policy:
+  megatron_cfg:
+    first_last_layers_bf16: false
+
 loss_fn:
   triage:
     enabled: true
